@@ -54,6 +54,17 @@ Nếu lấy trực tiếp file APK đã clone trước đó (như `DeltaQTLiteSa
 
 ## 3. THIẾT LẬP CHUẨN TRÊN APP CLONER (BẮT BUỘC)
 
+### Cách 1: Nạp nhanh bằng file `cloneSettings.json` (Khuyên dùng)
+File cài đặt mẫu [cloneSettings.json](file:///data/data/com.termux/files/home/rejoin_tool/cloneSettings.json) trích xuất trực tiếp từ bản clone gốc đã được đính kèm trong repository và thư mục Download máy (`/storage/emulated/0/Download/cloneSettings.json`).
+1. Mở **App Cloner** -> Chọn file base `Delta_SameHWID_Lite_Base_For_AppCloner.apk`.
+2. Bấm vào biểu tượng menu **3 chấm** ở góc trên bên phải -> Chọn **Load clone settings** (hoặc **Restore settings**).
+3. Chọn file `cloneSettings.json` từ thư mục Download.
+4. App Cloner sẽ tự động điền toàn bộ cài đặt chuẩn (màu sắc, badge, quyền và hiển thị).
+
+---
+
+### Cách 2: Thiết lập thủ công theo bảng dưới đây
+
 Mở **App Cloner** -> Chọn tab **APK Files** -> Bấm dấu `+` -> Chọn file:
 `/storage/emulated/0/Download/Delta_SameHWID_Lite_Base_For_AppCloner.apk`
 
