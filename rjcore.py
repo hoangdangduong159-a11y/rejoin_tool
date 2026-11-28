@@ -517,19 +517,21 @@ def launch(pkg, uri, extra="", open_splash_first=False, splash_delay=2.0):
     extra_part = f" {extra.strip()}" if extra and extra.strip() else ""
     q_pkg = shlex.quote(pkg)
     q_uri = shlex.quote(uri)
+    proto_comp = shlex.quote(f"{pkg}/com.roblox.client.ActivityProtocolLaunch")
     if open_splash_first:
         splash_comp = shlex.quote(f"{pkg}/com.roblox.client.startup.ActivitySplash")
         su(f"am start{extra_part} -n {splash_comp}", 20)
         if splash_delay and float(splash_delay) > 0:
             time.sleep(float(splash_delay))
-        proto_comp = shlex.quote(f"{pkg}/com.roblox.client.ActivityProtocolLaunch")
-        rc, out, err = su(
-            f"am start{extra_part} -a android.intent.action.VIEW -n {proto_comp} -d {q_uri}",
-            30,
-        )
-        combined = f"{out}\n{err}".lower()
-        if rc == 0 and "does not exist" not in combined and "error:" not in combined:
-            return rc, out, err
+    # Direct protocol launch via ActivityProtocolLaunch (QH-Rejoin fast-path pattern)
+    rc, out, err = su(
+        f"am start{extra_part} -a android.intent.action.VIEW -n {proto_comp} -d {q_uri}",
+        30,
+    )
+    combined = f"{out}\n{err}".lower()
+    if rc == 0 and "does not exist" not in combined and "error:" not in combined:
+        return rc, out, err
+    # Fallback to package-filtered intent
     return su(
         f"am start{extra_part} -a android.intent.action.VIEW -d {q_uri} -p {q_pkg}",
         30,
