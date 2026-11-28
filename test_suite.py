@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1230,6 +1231,91 @@ def test_vietnamese_friendly_ui_no_daemon_jargon():
     assert "Bảng Theo Dõi Auto Rejoin Roblox" in rendered
 
 
+def test_check_executor_and_rejoin_qh_mechanism():
+    """Verify QH Rejoin check_executor_and_rejoin watchdog, challenge hold, and stale timeout handling."""
+    with tempfile.TemporaryDirectory(dir=TMP_BASE) as td:
+        ws = os.path.join(td, "ws")
+        ae = os.path.join(td, "ae")
+        os.makedirs(os.path.join(ws, "rejoin"), exist_ok=True)
+        os.makedirs(ae, exist_ok=True)
+
+        st = rjcore.Store(base_dir=td)
+        st.ensure_files()
+        c1 = "_|WARNING:-DO-NOT-SHARE-THIS.|_CHECK_" + ("E" * 160)
+        st.add_cookies(c1)
+
+        cfg = {
+            "webhook": "",
+            "instances": [{
+                "name": "exec_test",
+                "package": "com.roblox.test",
+                "profile": "default",
+                "workspace": ws,
+                "autoexec": ae,
+                "use_cookie_queue": True,
+                "enabled": True,
+            }]
+        }
+        logger = rjcore.Logger(echo=False)
+        mgr = engine.Manager(cfg, st, logger)
+        w = engine.InstanceWorker(cfg["instances"][0], mgr, dry_run=True)
+        w.cookie = c1
+        w.state.user_id = 9999
+        w.state.username = "test_user"
+        w.target_place_id = 2753915549
+        w.target_uri = "roblox://placeID=2753915549"
+        w.launch_ts = time.time()
+
+        # 1. Challenge & block checks
+        assert w._block_rejoin_if_needed() is None
+        w.state.account_state = "faceid"
+        assert w._block_rejoin_if_needed() == "face_id"
+        w.state.account_state = "captcha_lock"
+        assert w._block_rejoin_if_needed() == "captcha_lock"
+        w.state.account_state = "captcha"
+        assert w._block_rejoin_if_needed() == "captcha"
+        w.state.account_state = "deleted"
+        assert w._block_rejoin_if_needed() == "account_deleted"
+        w.state.account_state = "ok"
+        w.state.status = "IDLE"
+
+        # 2. Lua script deployment & reset
+        w.dry_run = False
+        w.detect_and_write_lua_script()
+        assert os.path.isfile(os.path.join(ae, "rejoin_heartbeat.lua"))
+        assert os.path.isfile(os.path.join(ae, "con_cac_ba_may.luau"))
+
+        hb_p = w._hb_path()
+        with open(hb_p, "w") as f:
+            f.write("{}")
+        assert os.path.isfile(hb_p)
+        w.reset_executor_file()
+        assert not os.path.exists(hb_p)
+
+        # 3. Dynamic injection detection
+        def delayed_write():
+            time.sleep(0.2)
+            with open(hb_p, "w") as f:
+                json.dump({"time": time.time(), "placeId": 2753915549, "userId": 9999, "status": "running"}, f)
+
+        th = threading.Thread(target=delayed_write)
+        th.start()
+        res = w.check_executor_and_rejoin(executor_timeout=2.0)
+        th.join()
+        assert res is True
+        assert w.first_hb_seen is True
+        assert w.state.status == "RUNNING"
+
+        # 4. Timeout handling & stale protection
+        os.remove(hb_p)
+        w.dry_run = True
+        w.first_hb_seen = False
+        res2 = w.check_executor_and_rejoin(executor_timeout=0.2)
+        assert res2 is False
+        assert w.state.status == "LAUNCHING"
+        assert w.state.last_event == "executor_timeout"
+
+
 if __name__ == "__main__":
     for fn in (
         test_quick_setup_commands,
@@ -1264,6 +1350,7 @@ if __name__ == "__main__":
         test_sync_prunes_uninstalled_packages_and_preserves_cookie,
         test_running_only_task_detection,
         test_vietnamese_friendly_ui_no_daemon_jargon,
+        test_check_executor_and_rejoin_qh_mechanism,
     ):
         fn()
         print(f"[PASS] {fn.__name__}")

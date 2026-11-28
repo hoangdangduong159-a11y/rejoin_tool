@@ -316,6 +316,7 @@ def deploy_heartbeat(
     sync_shared=False,
     shared_autoexec=None,
     shared_workspace=None,
+    qh_compat=False,
 ):
     """Write rejoin_heartbeat.lua (and optional profile/shared lua) into executor Autoexecute."""
     os.makedirs(autoexec_dir, exist_ok=True)
@@ -325,6 +326,15 @@ def deploy_heartbeat(
     with open(hb_dest, "w") as f:
         f.write(HEARTBEAT_LUA)
     deployed.append(hb_dest)
+
+    if qh_compat:
+        qh_dest = os.path.join(autoexec_dir, "con_cac_ba_may.luau")
+        try:
+            with open(qh_dest, "w") as f:
+                f.write(HEARTBEAT_LUA)
+            deployed.append(qh_dest)
+        except OSError:
+            pass
 
     if extra_lua_path:
         if not os.path.exists(extra_lua_path):

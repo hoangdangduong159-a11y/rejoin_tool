@@ -159,6 +159,7 @@ class InstanceWorker(threading.Thread):
         self.launch_ts = 0.0
         self.first_hb_seen = False
         self.last_presence_ts = 0.0
+        self._last_join_attempt_ts = 0.0
         self.notified_rules = set()
         self.challenge_notified = False
         self.target_place_id = None
@@ -650,7 +651,10 @@ class InstanceWorker(threading.Thread):
                     time.sleep(sleep_kill)
                 self.mgr.log_watcher.reset_package(self.state.package)
             launch_start_ts = time.time()
+            self._last_join_attempt_ts = launch_start_ts
             if not self.dry_run:
+                self.log(self.state.name, f"\033[1;36mOpening Roblox for {self.state.package}...\033[0m")
+                self.log(self.state.name, f"\033[1;36mJoining Roblox for {self.state.package}...\033[0m")
                 extra = (self.profile.get("launch_extra") or "").strip()
                 auto_resize = bool(self.mgr.config.get("sort_tabs", True) or self.mgr.config.get("tiny_sort_tabs", False))
                 wmode = str(self.profile.get("window_mode") or "freeform").lower()
@@ -665,8 +669,10 @@ class InstanceWorker(threading.Thread):
                 )
                 if rc != 0:
                     self.log(self.state.name, f"am start warning (rc={rc}): {err}")
-                elif auto_resize:
-                    self.mgr.request_tab_sort(2.5, follow_up=6.5)
+                else:
+                    self.log(self.state.name, f"auto[launch_roblox@2813] Launched {self.state.package}")
+                    if auto_resize:
+                        self.mgr.request_tab_sort(2.5, follow_up=6.5)
             now = time.time()
             self.launch_ts = launch_start_ts
             self.first_hb_seen = False
@@ -843,6 +849,200 @@ class InstanceWorker(threading.Thread):
             workspace_dir=self.workspace,
             sync_shared=bool(self.mgr.config.get("sync_shared_scripts", True)),
         )
+
+    def _block_rejoin_if_needed(self):
+        """Check if rejoin should be blocked due to account deletion, Face ID, Captcha, or Proof-of-space cooldown.
+        Reconstructed faithfully from QH Rejoin check_executor_and_rejoin@2758 / _block_rejoin_if_needed.
+        """
+        # 1. Account deleted
+        if self.state.account_state == "deleted" or self.state.status == "RETIRED":
+            self.log(self.state.name, "\033[1;31mAccount deleted - tab retired\033[0m")
+            self._set_state(status="RETIRED", last_event="account_deleted")
+            if not self.dry_run:
+                remove_package_tasks(self.state.package)
+            return "account_deleted"
+
+        # 2. Face ID required
+        if self.state.account_state in ("faceid", "face_id") or (self.state.account_state not in ("captcha_lock", "captcha", "challenge", "deleted") and "face" in str(self.state.last_event).lower()):
+            self.log(self.state.name, "Face ID required - waiting, skip rejoin")
+            self._set_state(status="PAUSED_CHALLENGE", last_event="face_id_required")
+            return "face_id"
+
+        # 3. Captcha lock required
+        if self.state.account_state == "captcha_lock":
+            self.log(self.state.name, "Captcha lock required - waiting, skip rejoin")
+            self._set_state(status="PAUSED_CHALLENGE", last_event="captcha_lock")
+            return "captcha_lock"
+
+        # 4. Captcha detected
+        if self.state.account_state in ("captcha", "challenge") or (self.state.account_state not in ("captcha_lock", "deleted") and "captcha" in str(self.state.last_event).lower()):
+            self.log(self.state.name, "Captcha detected - waiting, skip rejoin")
+            self._set_state(status="PAUSED_CHALLENGE", last_event="captcha_detected")
+            return "captcha"
+
+        # 5. Proof-of-space cooldown: joined once, waiting Xs before another rejoin
+        pos_delay = float(self.mgr.config.get("proof_of_space_delay_seconds") or 3.0)
+        if self._last_join_attempt_ts > 0:
+            elapsed = time.time() - self._last_join_attempt_ts
+            if elapsed < pos_delay:
+                wait_s = pos_delay - elapsed
+                self.log(self.state.name, f"Proof-of-space: joined once, waiting {wait_s:.1f}s before another rejoin")
+                self.stop_event.wait(wait_s)
+
+        return None
+
+    def detect_and_write_lua_script(self):
+        """Discover executor environment and deploy Autoexecute heartbeat / watchdog script.
+        Reconstructed from QH Rejoin detect_and_write_lua_script.
+        """
+        if self.dry_run:
+            return True
+        scanned = scan_executor_dirs(pkg=self.state.package)
+        if scanned:
+            if not os.path.isdir(self.workspace) and not os.path.isdir(self.autoexec):
+                self.workspace = scanned[0]["workspace"]
+                self.autoexec = scanned[0]["autoexec"]
+            for entry in scanned:
+                ws_p = entry.get("workspace")
+                if ws_p and ws_p != self.workspace and ws_p not in self.extra_workspaces:
+                    self.extra_workspaces.append(ws_p)
+
+        self._deploy_lua()
+
+        # Compatibility alias: also mirror script to con_cac_ba_may.luau in autoexec if present
+        if self.autoexec and os.path.isdir(self.autoexec):
+            try:
+                qh_compat_dest = os.path.join(self.autoexec, "con_cac_ba_may.luau")
+                hb_src = os.path.join(self.autoexec, "rejoin_heartbeat.lua")
+                if os.path.isfile(hb_src) and not os.path.exists(qh_compat_dest):
+                    import shutil
+                    shutil.copy2(hb_src, qh_compat_dest)
+            except OSError:
+                pass
+        return bool(self.autoexec and (os.path.isdir(self.autoexec) or os.path.isdir(os.path.dirname(self.autoexec))))
+
+    def reset_executor_file(self):
+        """Purge stale heartbeat / executor signal files prior to checking injection.
+        Reconstructed from QH Rejoin reset_executor_file.
+        """
+        self._delete_old_hb()
+        for ws in self._workspace_dirs():
+            for fname in ("checkonline.txt", "checkonline.json", "con_cac_ba_may.txt", "con_cac_ba_may.json"):
+                p = os.path.join(ws, fname)
+                if os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+
+    def check_executor_status(self):
+        """Read and validate current executor heartbeat payload.
+        Reconstructed from QH Rejoin check_executor_status.
+        """
+        return self._read_hb()
+
+    def check_executor_and_rejoin(self, executor_timeout=None):
+        """Watchdog checking executor injection and triggering rejoin on timeout.
+        Reconstructed faithfully from QH Rejoin check_executor_and_rejoin@2758.
+        """
+        # Step 1: Ensure account is registered for this package
+        if not self.cookie and self.use_cookie_queue:
+            if not self._try_refresh_from_app():
+                self.log(self.state.name, f"No account is registered for {self.state.package}")
+                return False
+
+        # Step 2: Check challenge or deletion block
+        block_reason = self._block_rejoin_if_needed()
+        if block_reason:
+            return False
+
+        # Step 3: Detect and write Lua script & reset stale executor signal file
+        has_executor = self.detect_and_write_lua_script()
+        self.reset_executor_file()
+
+        # Step 4: Track launch session to avoid acting on stale timeouts
+        launch_session_ts = self.launch_ts
+        timeout = float(executor_timeout or self.profile.get("executor_timeout") or self.profile.get("heartbeat_timeout") or 40.0)
+        start_time = time.time()
+        self.log(self.state.name, f"auto[check_executor_and_rejoin@2758] Checking executor for {self.state.package} (timeout={timeout:g}s)...")
+
+        # Step 5: Wait for executor signal or detect vanilla execution
+        while (time.time() - start_time) < timeout:
+            if self.stop_event.is_set():
+                return False
+
+            # If a newer launch was triggered elsewhere, abort this stale watchdog
+            if self.launch_ts != launch_session_ts:
+                self.log(
+                    self.state.name,
+                    f"Skipping stale executor timeout for {self.state.package}: {launch_session_ts} -> {self.launch_ts}"
+                )
+                return False
+
+            # Check if block reasons appeared
+            if self._block_rejoin_if_needed():
+                return False
+
+            # Check heartbeat
+            hb, mtime = self.check_executor_status()
+            if hb is not None and (self.dry_run or mtime >= (launch_session_ts - 2.0)):
+                self.first_hb_seen = True
+                self._set_state(status="RUNNING", last_event="executor_loaded")
+                self.log(self.state.name, "\033[1;32mJoined\033[0m")
+                return True
+
+            # If no executor is installed on the system for this package, allow vanilla client run
+            if not self.dry_run and not has_executor:
+                scanned = scan_executor_dirs(pkg=self.state.package)
+                if not scanned:
+                    uid = self.state.user_id or "?"
+                    self.log(self.state.name, f"No executor detected for {self.state.package} (ID: {uid}).")
+                    self.log(self.state.name, f"\033[1;32mJoined without executor for {self.state.package}\033[0m")
+                    self._set_state(status="RUNNING", last_event="joined_without_executor")
+                    return True
+
+            # Check if Roblox process terminated prematurely
+            if not self.dry_run and (time.time() - start_time > 10.0) and not is_running(self.state.package):
+                self.log(self.state.name, f"Roblox process died during executor wait ({self.state.package})")
+                break
+
+            self.stop_event.wait(1.5)
+
+        # Step 6: Stale timeout verification
+        if self.launch_ts != launch_session_ts:
+            self.log(
+                self.state.name,
+                f"Skipping stale executor timeout for {self.state.package}: {launch_session_ts} -> {self.launch_ts}"
+            )
+            return False
+
+        # Step 7: Executor didn't load -> Rejoin
+        self.log(self.state.name, "\033[1;31mExecutor didn't load. Rejoining...\033[0m")
+        if not self.dry_run:
+            self._stop_pkg()
+            if is_running(self.state.package):
+                self.log(self.state.name, "\033[1;31mExecutor timeout, but Roblox could not be stopped\033[0m")
+            if bool(self.profile.get("clear_prefs_on_rejoin", True)):
+                clear_app_cache(self.state.package, include_webview=True, clear_prefs=True)
+
+        fails = self.state.consecutive_fails + 1
+        self._set_state(
+            status="REJOINING",
+            consecutive_fails=fails,
+            rejoin_count=self.state.rejoin_count + 1,
+            last_event="executor_timeout",
+        )
+        self._launch("executor_timeout")
+        return False
+
+    def _check_executor_and_rejoin_loop(self, timeout=None):
+        """Safe loop wrapper catching exceptions from check_executor_and_rejoin."""
+        try:
+            return self.check_executor_and_rejoin(executor_timeout=timeout)
+        except Exception as e:
+            self.log(self.state.name, f"\033[1;31mError checking executor for {self.state.package}: {e}\033[0m")
+            self.log(self.state.name, f"executor checker crashed for {self.state.package}")
+            return False
 
     def _handle_log_disconnect(self, log_info):
         """Handle native Roblox client log disconnect / error codes."""
@@ -1205,6 +1405,9 @@ class InstanceWorker(threading.Thread):
                                 self._set_state(status="RUNNING", last_event="presence_in_game")
                                 continue
 
+                    if self._block_rejoin_if_needed():
+                        continue
+
                     fails = self.state.consecutive_fails + 1
                     self._set_state(
                         status="REJOINING",
@@ -1212,7 +1415,7 @@ class InstanceWorker(threading.Thread):
                         rejoin_count=self.state.rejoin_count + 1,
                         last_event=f"stale_{int(hb_age)}s",
                     )
-                    self.log(self.state.name, f"Heartbeat stale ({hb_age:.0f}s > {hb_timeout:.0f}s)")
+                    self.log(self.state.name, f"\033[1;31mExecutor didn't load. Rejoining...\033[0m (Heartbeat stale {hb_age:.0f}s > {hb_timeout:.0f}s)")
                     ctx["consecutive_fails"] = fails
                     outcome2 = self._eval_and_apply_rules(ctx)
                     if outcome2 == "break":
@@ -1264,7 +1467,20 @@ class InstanceWorker(threading.Thread):
                                 continue
 
                 if proc_dead or grace_expired:
-                    why = "process_died" if proc_dead else "launch_grace_expired"
+                    if self._block_rejoin_if_needed():
+                        continue
+
+                    # If grace expired without executor heartbeat, check if this is vanilla client without executor
+                    if grace_expired and not proc_dead and not self.dry_run and check_method in ("executor", "hybrid"):
+                        scanned = scan_executor_dirs(pkg=self.state.package)
+                        if not scanned:
+                            uid = self.state.user_id or "?"
+                            self.log(self.state.name, f"No executor detected for {self.state.package} (ID: {uid}).")
+                            self.log(self.state.name, f"\033[1;32mJoined without executor for {self.state.package}\033[0m")
+                            self._set_state(status="RUNNING", consecutive_fails=0, last_event="joined_without_executor")
+                            continue
+
+                    why = "process_died" if proc_dead else "executor_timeout"
                     if proc_dead and self.mgr.config.get("kill_all_on_crash"):
                         self.mgr.trigger_group_restart(self.state.name)
                     fails = self.state.consecutive_fails + 1
@@ -1274,7 +1490,12 @@ class InstanceWorker(threading.Thread):
                         rejoin_count=self.state.rejoin_count + 1,
                         last_event=why,
                     )
-                    self.log(self.state.name, f"No heartbeat ({why}, fails={fails})")
+                    if why == "executor_timeout":
+                        self.log(self.state.name, "\033[1;31mExecutor didn't load. Rejoining...\033[0m")
+                        if not self.dry_run and bool(self.profile.get("clear_prefs_on_rejoin", True)):
+                            clear_app_cache(self.state.package, include_webview=True, clear_prefs=True)
+                    else:
+                        self.log(self.state.name, f"No heartbeat ({why}, fails={fails})")
 
                     h_res = self._handle_passive_health_check()
                     if h_res == "break":
@@ -1713,3 +1934,36 @@ class Manager:
             w.request_rejoin(reason)
             return True
         return False
+
+
+def check_executor_and_rejoin(pkg, server_link=None, timeout=40.0, autoexec_dir=None, workspace_dir=None):
+    """Standalone module-level executor checking and rejoin trigger matching QH Rejoin @2758."""
+    ws = workspace_dir or DEFAULT_WORKSPACE
+    hb_dir = os.path.join(ws, "rejoin")
+    for fname in ("checkonline.txt", "checkonline.json", "con_cac_ba_may.txt", "con_cac_ba_may.json"):
+        p = os.path.join(ws, fname)
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    ae = autoexec_dir or DEFAULT_AUTOEXEC
+    deploy_heartbeat(ae, workspace_dir=ws)
+
+    start_ts = time.time()
+    while time.time() - start_ts < timeout:
+        if os.path.isdir(hb_dir) and glob.glob(os.path.join(hb_dir, "hb_*.json")):
+            return True
+        for fname in ("checkonline.txt", "checkonline.json", "con_cac_ba_may.txt"):
+            if os.path.isfile(os.path.join(ws, fname)):
+                return True
+        time.sleep(1.5)
+
+    print("\033[1;31mExecutor didn't load. Rejoining...\033[0m")
+    stop_package(pkg, use_focus=True)
+    if is_running(pkg):
+        print("\033[1;31mExecutor timeout, but Roblox could not be stopped\033[0m")
+    clear_app_cache(pkg, include_webview=True, clear_prefs=True)
+    if server_link:
+        launch(pkg, server_link)
+    return False
