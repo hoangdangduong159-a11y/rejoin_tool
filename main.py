@@ -1266,6 +1266,26 @@ def cmd_boot(args):
     return 0
 
 
+def cmd_pool(args):
+    """Đồng bộ cookie pool từ xa và báo cáo tài khoản (chuẩn QH Manager API)."""
+    from pool_sync import sync_cookies_into_store, report_account_status
+    store = Store()
+    action = getattr(args, "pool_action", None)
+    if action == "pull":
+        token = getattr(args, "token", None)
+        sync_cookies_into_store(store, args.url, token)
+    elif action == "report":
+        token = getattr(args, "token", None)
+        ok, msg = report_account_status(args.url, args.username, args.event, token=token)
+        if ok:
+            console.print(f"[bold green]✔[/bold green] Đã báo cáo trạng thái: {msg}")
+        else:
+            console.print(f"[bold red]❌ Báo cáo thất bại:[/bold red] {msg}")
+    else:
+        console.print("[yellow]Dùng lệnh:[/yellow] rejoin pool pull <url> [--token <token>]   hoặc   rejoin pool report <url> <user> <event>")
+    return 0
+
+
 def cmd_run(args):
     cfg = load_config()
     store = Store()
@@ -2180,6 +2200,17 @@ def build_parser():
     pb.add_argument("--target", "-t", help="Game ID or VIP link for boot auto-start")
     pb.add_argument("--rejoin-min", type=float, help="rejoin_after_minutes for boot auto-start")
 
+    ppool = sub.add_parser("pool", help="Sync cookies or report account status to remote manager (QH-style cookie pool)")
+    ppool_sub = ppool.add_subparsers(dest="pool_action")
+    ppull = ppool_sub.add_parser("pull", help="Pull cookies from remote manager pool into local queue")
+    ppull.add_argument("url", help="Remote manager URL (e.g. http://server:8080 or https://manager...)")
+    ppull.add_argument("--token", help="Bearer authentication token or tool key")
+    prep = ppool_sub.add_parser("report", help="Report account status event to remote manager")
+    prep.add_argument("url", help="Remote manager URL")
+    prep.add_argument("username", help="Roblox account username")
+    prep.add_argument("event", help="Event name (e.g. race_v4, banned, dead)")
+    prep.add_argument("--token", help="Bearer authentication token")
+
     return p
 
 
@@ -2190,6 +2221,8 @@ def main():
     if not args.cmd:
         interactive_menu()
         return 0
+    if args.cmd == "pool":
+        return cmd_pool(args)
     if args.cmd == "detect":
         return cmd_detect(args)
     if args.cmd == "deploy-lua":
