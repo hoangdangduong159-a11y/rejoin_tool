@@ -671,6 +671,50 @@ def calculate_grid_positions(
     return rects
 
 
+def calculate_positions(tab_count, screen_width, screen_height, top_inset=48, min_size=216):
+    """QH Rejoin calculate_positions square-grid layout algorithm."""
+    return calculate_grid_positions(
+        tab_count, screen_width, screen_height, tiny=False, top_inset=top_inset, min_size=min_size
+    )
+
+
+def calculate_positions_tiny(tab_count, screen_width, screen_height, top_inset=48, min_size=180):
+    """QH Rejoin calculate_positions_tiny compact square-grid layout algorithm."""
+    return calculate_grid_positions(
+        tab_count, screen_width, screen_height, tiny=True, top_inset=top_inset, min_size=min_size
+    )
+
+
+def apply_app_cloner_window_prefs(pkg, left, top, right, bottom):
+    """
+    Persist window geometry into App Cloner preferences XML (QH Rejoin resize_old mechanism).
+    Updates /data/data/{pkg}/shared_prefs/{pkg}_preferences.xml so the app opens with exact bounds.
+    """
+    pref_path = f"/data/data/{pkg}/shared_prefs/{pkg}_preferences.xml"
+    py_script = (
+        "import os, xml.etree.ElementTree as ET\n"
+        f"p = {shlex.quote(pref_path)}\n"
+        "if os.path.exists(p):\n"
+        "    try:\n"
+        "        tree = ET.parse(p)\n"
+        "        root = tree.getroot()\n"
+        f"        vals = {{'app_cloner_current_window_left': str({int(left)}), "
+        f"'app_cloner_current_window_top': str({int(top)}), "
+        f"'app_cloner_current_window_right': str({int(right)}), "
+        f"'app_cloner_current_window_bottom': str({int(bottom)})}}\n"
+        "        for k, v in vals.items():\n"
+        "            el = root.find(f\".//*[@name='{k}']\")\n"
+        "            if el is not None:\n"
+        "                el.attrib['value'] = v\n"
+        "            else:\n"
+        "                ET.SubElement(root, 'int', attrib={'name': k, 'value': v})\n"
+        "        tree.write(p, encoding='utf-8', xml_declaration=True)\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    su(f"python3 -c {shlex.quote(py_script)} >/dev/null 2>&1", 5)
+
+
 def sort_roblox_tabs(packages=None, tiny=False, mode=None):
     """Arrange active running Roblox/Delta tasks into freeform windows left-to-right. Returns resized count."""
     ensure_freeform_support()
@@ -697,6 +741,7 @@ def sort_roblox_tabs(packages=None, tiny=False, mode=None):
     tx_info = _get_set_windowing_mode_tx()
     cmds = []
     for pkg, (l, t, r, b) in zip(ordered_pkgs, rects):
+        apply_app_cloner_window_prefs(pkg, l, t, r, b)
         tid = tasks[pkg]["task_id"]
         parts = [f"am task resizeable {tid} 2 >/dev/null 2>&1"]
         if tx_info:
@@ -732,6 +777,19 @@ def sort_roblox_tabs(packages=None, tiny=False, mode=None):
     if rc == 0 and out:
         return out.count("RJ_RESIZED_")
     return 0
+
+
+def loop_resize_tabs(stop_event, packages=None, interval=3.0, tiny=False, mode="left_to_right"):
+    """
+    Continuous background daemon thread that periodically ensures tabs are kept in grid positions (QH Rejoin loop_resize_tabs).
+    """
+    while not stop_event.is_set():
+        try:
+            sort_roblox_tabs(packages=packages, tiny=tiny, mode=mode)
+        except Exception:
+            pass
+        stop_event.wait(max(1.0, float(interval)))
+
 
 
 def focus_before_kill(target_pkg):

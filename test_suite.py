@@ -1316,6 +1316,40 @@ def test_check_executor_and_rejoin_qh_mechanism():
         assert w.state.last_event == "executor_timeout"
 
 
+def test_qh_resize_and_cli_commands():
+    """Verify QH Rejoin dual-layer window positioning and CLI login/logout/rotate parsers."""
+    # 1. QH calculation helpers
+    rects_std = sysutils.calculate_positions(4, 1080, 2400)
+    assert len(rects_std) == 4
+    for r in rects_std:
+        assert len(r) == 4
+        assert r[0] < r[2] and r[1] < r[3]
+
+    rects_tiny = sysutils.calculate_positions_tiny(4, 1080, 2400)
+    assert len(rects_tiny) == 4
+
+    # 2. Verify preferences app cloner writer doesn't crash
+    sysutils.apply_app_cloner_window_prefs("non.existent.pkg", 0, 50, 500, 800)
+
+    # 3. CLI parsers for login, logout, rotate
+    parser = main.build_parser()
+    args_login = parser.parse_args(["login", "com.roblox.client", "test_cookie_123", "--start"])
+    assert args_login.cmd == "login"
+    assert args_login.package == "com.roblox.client"
+    assert args_login.cookie == "test_cookie_123"
+    assert args_login.start is True
+
+    args_logout = parser.parse_args(["logout", "all", "--api"])
+    assert args_logout.cmd == "logout"
+    assert args_logout.package == "all"
+    assert args_logout.api is True
+
+    args_rotate = parser.parse_args(["rotate", "clone1", "--reason", "cli_test"])
+    assert args_rotate.cmd == "rotate"
+    assert args_rotate.instance == "clone1"
+    assert args_rotate.reason == "cli_test"
+
+
 if __name__ == "__main__":
     for fn in (
         test_quick_setup_commands,
@@ -1351,6 +1385,7 @@ if __name__ == "__main__":
         test_running_only_task_detection,
         test_vietnamese_friendly_ui_no_daemon_jargon,
         test_check_executor_and_rejoin_qh_mechanism,
+        test_qh_resize_and_cli_commands,
     ):
         fn()
         print(f"[PASS] {fn.__name__}")

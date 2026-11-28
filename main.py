@@ -141,16 +141,16 @@ def _fmt_sec(sec):
 
 
 STATUS_LABELS_VI = {
-    "RUNNING": "Đang chơi",
-    "LAUNCHING": "Đang mở game",
-    "WAITING_COOKIE": "Chờ thêm acc",
-    "REJOINING": "Đang vào lại",
-    "ROTATING": "Đang đổi acc",
-    "PAUSED_CHALLENGE": "Dừng (Captcha/Xác minh)",
-    "RETIRED": "Đã nghỉ (Acc xoá)",
-    "STOPPED": "Đã dừng",
-    "ERROR": "Báo lỗi",
-    "IDLE": "Đang chờ",
+    "RUNNING": "[In-Game] Đang chơi",
+    "LAUNCHING": "[Starting] Đang mở game",
+    "WAITING_COOKIE": "[Wait] Chờ thêm acc",
+    "REJOINING": "[Rejoin] Đang vào lại",
+    "ROTATING": "[Change] Đang đổi acc",
+    "PAUSED_CHALLENGE": "[Paused] Dính Captcha",
+    "RETIRED": "[Retired] Đã nghỉ (Acc xoá)",
+    "STOPPED": "[Stop] Đã dừng",
+    "ERROR": "[Error] Báo lỗi",
+    "IDLE": "[Idle] Đang chờ",
 }
 
 
@@ -220,15 +220,15 @@ def _build_dashboard_layout(rows, counts, sys_st, log_lines, switched=None, titl
     table.add_column("Thông tin / Sự kiện", style="dim")
 
     status_colors = {
-        "RUNNING": "green",
-        "LAUNCHING": "yellow",
-        "WAITING_COOKIE": "yellow",
-        "REJOINING": "bright_red",
-        "ROTATING": "magenta",
-        "PAUSED_CHALLENGE": "yellow",
-        "RETIRED": "red",
+        "RUNNING": "bold bright_green",
+        "LAUNCHING": "bold yellow",
+        "WAITING_COOKIE": "bold yellow",
+        "REJOINING": "bold bright_red",
+        "ROTATING": "bold magenta",
+        "PAUSED_CHALLENGE": "bold yellow",
+        "RETIRED": "bold red",
         "STOPPED": "dim",
-        "ERROR": "red",
+        "ERROR": "bold red",
         "IDLE": "cyan",
     }
 
@@ -239,7 +239,16 @@ def _build_dashboard_layout(rows, counts, sys_st, log_lines, switched=None, titl
         if row.get("check_method") == "online":
             hb_str = f"online({row.get('presence_strikes', 0)})"
         else:
-            hb_str = f"{row['hb_age']:.0f}s" if row.get("hb_age") is not None else "-"
+            if row.get("hb_age") is not None:
+                age = float(row["hb_age"])
+                if age <= 20:
+                    hb_str = f"[green]Live {age:.0f}s[/]"
+                elif age <= 45:
+                    hb_str = f"[yellow]Lag {age:.0f}s[/]"
+                else:
+                    hb_str = f"[red]Lost {age:.0f}s[/]"
+            else:
+                hb_str = "-"
         ram_str = f"{row['ram_mb']:.0f}MB" if row.get("ram_mb") is not None else "-"
         stats_str = ", ".join(f"{k}={v}" for k, v in list((row.get("stats") or {}).items())[:3])
         info = stats_str or row.get("last_event") or "-"
@@ -780,6 +789,98 @@ def cmd_tabs(args):
             console.print(f"[yellow]Logged out package: {p}[/yellow]")
         return 0
     return 0
+
+
+def cmd_login(args):
+    """QH-style login: directly inject cookie into package and verify account."""
+    pkg = args.package.strip()
+    raw_ck = args.cookie.strip()
+    from rjcore import parse_user_pass_cookie, inspect_account_health, write_app_cookie, launch_package, force_stop
+    _, _, ck = parse_user_pass_cookie(raw_ck)
+    if not ck:
+        console.print("[red]Lỗi: Chuỗi cookie không hợp lệ.[/red]")
+        return 1
+    console.print("[cyan]Đang kiểm tra cookie trên máy chủ Roblox...[/cyan]")
+    health = inspect_account_health(ck)
+    st = health.get("state")
+    if st != "ok":
+        console.print(f"[red]Cookie không hợp lệ hoặc đã bị khóa: {st} ({health.get('reason') or ''})[/red]")
+        return 1
+    uid = health["user_id"]
+    uname = health["username"]
+    console.print(f"[green]Tài khoản hợp lệ: [bold]{uname}[/bold] (ID: {uid})[/green]")
+    console.print(f"[dim]Đang dừng tiến trình {pkg}...[/dim]")
+    force_stop(pkg)
+    time.sleep(1.0)
+    console.print(f"[cyan]Đang nạp cookie vào cơ sở dữ liệu WebView của {pkg}...[/cyan]")
+    if write_app_cookie(pkg, ck, uid, uname):
+        store = Store()
+        cfg = load_config()
+        inst_name = None
+        for inst in cfg.get("instances", []):
+            if inst.get("package") == pkg:
+                inst_name = inst.get("name")
+                break
+        if inst_name:
+            store.set_assign(inst_name, {"cookie": ck, "user_id": uid, "username": uname, "started_at": time.time()})
+        console.print(f"[bold green]✔ Đăng nhập thành công tài khoản {uname} cho gói {pkg}![/bold green]")
+        if getattr(args, "start", False):
+            console.print(f"[green]Đang khởi chạy {pkg}...[/green]")
+            launch_package(pkg)
+        return 0
+    else:
+        console.print(f"[red]Lỗi: Không thể ghi cookie vào SQLite DB của {pkg}. Kiểm tra quyền root (su).[/red]")
+        return 1
+
+
+def cmd_logout(args):
+    """QH-style logout: terminate app, invalidate session via Roblox API (optional), and wipe cookies."""
+    from rjcore import logout_package, detect_packages
+    cfg = load_config()
+    target = args.package.strip() if getattr(args, "package", None) else "all"
+    call_api = bool(getattr(args, "api", False))
+    if target == "all":
+        pkgs = [i.get("package") for i in cfg.get("instances", []) if i.get("package")]
+        if not pkgs:
+            pkgs = detect_packages(prefix=cfg.get("package_prefix", ""))
+    else:
+        pkgs = [target]
+
+    if not pkgs:
+        console.print("[yellow]Không tìm thấy package Roblox nào để đăng xuất.[/yellow]")
+        return 1
+
+    store = Store()
+    for p in pkgs:
+        console.print(f"[cyan]Đang đăng xuất {p} (call_api={call_api})...[/cyan]")
+        logout_package(p, call_api=call_api)
+        for inst in cfg.get("instances", []):
+            if inst.get("package") == p:
+                store.set_assign(inst.get("name"), None)
+        console.print(f"[green]✔ Đã xoá sạch session và đăng xuất thành công cho {p}[/green]")
+    return 0
+
+
+def cmd_rotate(args):
+    """Trigger immediate account change for instance (QH-style auto change account)."""
+    target = getattr(args, "instance", "all") or "all"
+    reason = getattr(args, "reason", "manual_cli") or "manual_cli"
+    from ipc import IpcClient
+    cfg = load_config()
+    port = int(cfg.get("ipc_port") or 8765)
+    token = str(cfg.get("ipc_token") or "")
+    cli = IpcClient(port=port, token=token)
+    if cli.ping():
+        resp = cli.request("rotate", {"instance": target, "reason": reason})
+        if resp.get("ok"):
+            console.print(f"[green]✔ Đã gửi lệnh đổi tài khoản (rotate) thành công tới Daemon: {resp}[/green]")
+            return 0
+        else:
+            console.print(f"[red]Lỗi từ Daemon: {resp.get('error')}[/red]")
+            return 1
+    else:
+        console.print("[yellow]Daemon giám sát chưa chạy. Lệnh đổi acc sẽ có hiệu lực trong lần chạy tiếp theo.[/yellow]")
+        return 0
 
 
 def cmd_links(args):
@@ -2161,6 +2262,19 @@ def build_parser():
     pt.add_argument("--package", "-k", help="Target package")
     pt.add_argument("--call-api", action="store_true", help="Also invalidate Roblox session via /v2/logout on logout")
 
+    plog = sub.add_parser("login", help="Inject cookie directly into Roblox package and verify account (QH-style login)")
+    plog.add_argument("package", help="Target package name (e.g. com.roblox.client, vip.ytcjk)")
+    plog.add_argument("cookie", help="Roblox .ROBLOSECURITY cookie or user:pass:cookie")
+    plog.add_argument("--start", action="store_true", help="Launch app after login")
+
+    plogout = sub.add_parser("logout", help="Log out Roblox package, wipe cookie SQLite DB and preferences (QH-style logout)")
+    plogout.add_argument("package", nargs="?", default="all", help="Target package name or 'all'")
+    plogout.add_argument("--api", action="store_true", help="Call auth.roblox.com/v2/logout with CSRF token")
+
+    prot = sub.add_parser("rotate", help="Trigger account rotation for an instance or all instances (auto change account)")
+    prot.add_argument("instance", nargs="?", default="all", help="Instance name or package")
+    prot.add_argument("--reason", default="manual_cli", help="Rotation reason")
+
     plk = sub.add_parser("links", help="Manage per-instance target game/VIP links")
     plk.add_argument("action", choices=["list", "set", "set-all", "import-shouko"])
     plk.add_argument("--instance", "-i", help="Instance name or package")
@@ -2253,6 +2367,12 @@ def main():
         return cmd_optimize(args)
     if args.cmd == "tabs":
         return cmd_tabs(args)
+    if args.cmd == "login":
+        return cmd_login(args)
+    if args.cmd == "logout":
+        return cmd_logout(args)
+    if args.cmd == "rotate":
+        return cmd_rotate(args)
     if args.cmd == "links":
         return cmd_links(args)
     if args.cmd == "quick-setup":
