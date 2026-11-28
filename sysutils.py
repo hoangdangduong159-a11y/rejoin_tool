@@ -157,8 +157,10 @@ def get_pkg_ram_mb(pkg):
 
 
 # ───────────────────────── cleaner & optimizer ─────────────────────────
-def clear_app_cache(pkg, include_webview=True):
-    """Safely clear app cache/code_cache and WebView caches (never touches WebView Cookies or appData)."""
+def clear_app_cache(pkg, include_webview=True, clear_prefs=False):
+    """Safely clear app cache/code_cache and WebView caches (never touches WebView Cookies or appData).
+    If clear_prefs=True, removes shared_prefs/prefs.xml to reset client telemetry tokens on Error 268.
+    """
     q_d = shlex.quote(f"/data/data/{pkg}")
     q_sd = shlex.quote(f"/sdcard/Android/data/{pkg}")
     wv_part = ""
@@ -166,8 +168,12 @@ def clear_app_cache(pkg, include_webview=True):
         q_wvc = shlex.quote(f"/data/data/{pkg}/app_webview/Default/Cache")
         q_wvcc = shlex.quote(f"/data/data/{pkg}/app_webview/Default/Code Cache")
         wv_part = f" {q_wvc}/* {q_wvcc}/*"
+    prefs_part = ""
+    if clear_prefs:
+        q_prefs = shlex.quote(f"/data/data/{pkg}/shared_prefs/prefs.xml")
+        prefs_part = f" {q_prefs}"
     rc, _, _ = su(
-        f"rm -rf {q_d}/cache/* {q_d}/code_cache/* {q_sd}/cache/*{wv_part} 2>/dev/null; true",
+        f"rm -rf {q_d}/cache/* {q_d}/code_cache/* {q_sd}/cache/*{wv_part}{prefs_part} 2>/dev/null; true",
         15,
     )
     return rc == 0

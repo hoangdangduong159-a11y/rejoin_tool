@@ -866,7 +866,7 @@ class InstanceWorker(threading.Thread):
 
         if code == 268:
             if not self.dry_run:
-                clear_app_cache(self.state.package)
+                clear_app_cache(self.state.package, clear_prefs=True)
                 self.stop_event.wait(10.0)
             self._set_state(status="REJOINING", rejoin_count=self.state.rejoin_count + 1)
             self._launch("err_268_cache_cleared")
